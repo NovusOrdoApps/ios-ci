@@ -63,7 +63,7 @@ jobs:
   update-metadata:
     name: Update App Store Metadata
     runs-on: ${{ inputs.macos_runner }}
-    timeout-minutes: 30
+    timeout-minutes: 180
 
     steps:
       - name: Checkout app/metadata repo
