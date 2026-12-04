@@ -85,10 +85,10 @@ runs:
           exit 0
         fi
 
-        # Auto-detect via Environments listing on the caller repo. Sorted
-        # alphabetically for determinism — the FIRST one wins when multiple
-        # exist (typical dev/staging/prod naming sorts in that order if the
-        # operator follows convention; otherwise pass team_slug explicitly).
+        # Auto-detect via Environments listing on the caller repo. With several
+        # Environments the one holding the secret FASTLANE_USER is the Apple team
+        # (see the 2+ branch); if that does not settle it, the alphabetically
+        # FIRST wins for determinism, with a warning (or pass team_slug).
         #
         # Two-step to handle gh-api failures cleanly: the default
         # GITHUB_TOKEN doesn't always have permission to list Environments
@@ -119,12 +119,44 @@ runs:
             echo ":: Class 2 (Environment '$slug' → vault)"
             ;;
           *)
-            slug=$(echo "$envs_sorted" | head -1 | tr -d '[:space:]')
-            others=$(echo "$envs_sorted" | tail -n +2 | tr '\n' ',' | sed 's/,$//')
-            echo "team_slug=$slug"       >> "$GITHUB_OUTPUT"
-            echo "class=class2"          >> "$GITHUB_OUTPUT"
-            echo "::warning::Multiple Environments found ($env_count). Auto-selected '$slug' (alphabetically first). Other Environments ignored: $others. Pass team_slug input to override."
-            echo ":: Class 2 (Environment '$slug' → vault, auto-selected from $env_count)"
+            # Several Environments: a repo may also carry deploy Environments (e.g.
+            # `backend` for its API server) that are not Apple teams. The team
+            # Environment is the one holding the Apple ID secret FASTLANE_USER, so
+            # prefer those. Secret NAMES only are listed, never values. If the token
+            # cannot list them, or none carries the marker, fall back to all of them.
+            # Mirrors asc-ops-workflow's detect-team-slug action: keep the two in step.
+            team_envs=""
+            while IFS= read -r e; do
+              [ -n "$e" ] || continue
+              if names=$(gh api "repos/$GITHUB_REPOSITORY/environments/$e/secrets" --jq '.secrets[].name' 2>/dev/null); then
+                if printf '%s\n' "$names" | grep -qx 'FASTLANE_USER'; then
+                  team_envs="${team_envs}${e}"$'\n'
+                fi
+              else
+                echo ":: could not list secret names of Environment '$e' (token lacks access) - not using the FASTLANE_USER marker"
+                team_envs=""
+                break
+              fi
+            done <<< "$envs_sorted"
+            team_envs=$(printf '%s' "$team_envs" | grep . || true)
+            team_count=$(printf '%s\n' "$team_envs" | grep -c . || true)
+
+            if [ "$team_count" = "1" ]; then
+              slug=$(echo "$team_envs" | tr -d '[:space:]')
+              others=$(echo "$envs_sorted" | grep -vx "$slug" | tr '\n' ',' | sed 's/,$//')
+              echo "team_slug=$slug"       >> "$GITHUB_OUTPUT"
+              echo "class=class2"          >> "$GITHUB_OUTPUT"
+              echo ":: Class 2 (Environment '$slug' → vault; the only one of $env_count holding FASTLANE_USER, not Apple teams: $others)"
+            else
+              pool="$envs_sorted"
+              [ "$team_count" -gt 1 ] && pool="$team_envs"
+              slug=$(echo "$pool" | head -1 | tr -d '[:space:]')
+              others=$(echo "$envs_sorted" | grep -vx "$slug" | tr '\n' ',' | sed 's/,$//')
+              echo "team_slug=$slug"       >> "$GITHUB_OUTPUT"
+              echo "class=class2"          >> "$GITHUB_OUTPUT"
+              echo "::warning::Multiple Environments found ($env_count), $team_count of them holding FASTLANE_USER. Auto-selected '$slug' (alphabetically first). Other Environments ignored: $others. Pass team_slug input to override."
+              echo ":: Class 2 (Environment '$slug' → vault, auto-selected from $env_count)"
+            fi
             ;;
         esac
 
